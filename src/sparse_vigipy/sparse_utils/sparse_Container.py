@@ -336,4 +336,178 @@ class Container:
             self.signals.to_excel(writer, sheet_name="Signals", index=index)
             self.all_signals.to_excel(writer, sheet_name="all_data", index=index)
 
+    @staticmethod
+    def _apply_grouping_and_filters(
+        pop_ids: pd.Index,
+        prod_df: pd.DataFrame,
+        reac_df: pd.DataFrame,
+        product_groups: dict[str, list[str] | str] | None = None,
+        ae_groups: dict[str, list[str] | str] | None = None,
+        exclude_product_patterns: list[str] | str | None = None,
+        match_mode: str = "regex",
+    ) -> tuple[pd.Index, pd.DataFrame, pd.DataFrame]:
+        """
+        Apply product groupings (e.g., {'COVID19_PFIZER_ALL': [r'COVID19.*PFIZER']})
+        and/or adverse event groupings (e.g., SMQs or HLTs), as well as case-level
+        exclusions to mitigate competition bias (masking).
+
+        Parameters
+        ----------
+        pop_ids : pd.Index
+            Unique report/case identifiers defining the study population.
+        prod_df : pd.DataFrame
+            Normalized product table with columns ['id', 'prod'].
+        reac_df : pd.DataFrame
+            Normalized reaction table with columns ['id', 'reac'].
+        product_groups : dict[str, list[str] | str] | None
+            Mapping of {new_group_label: pattern_or_list_of_patterns} for products.
+        ae_groups : dict[str, list[str] | str] | None
+            Mapping of {new_group_label: pattern_or_list_of_MedDRA_terms} for events.
+        exclude_product_patterns : list[str] | str | None
+            Product patterns used to exclude exposed cases from the entire analysis
+            (including the comparator/reference group).
+        match_mode : str
+            Matching strategy: "regex" (case-insensitive) or "exact" (strict match).
+        """
+        if match_mode not in {"regex", "exact"}:
+            raise ValueError("match_mode must be 'regex' or 'exact'")
+
+        prod_out = prod_df.copy()
+        reac_out = reac_df.copy()
+        pop_out = pop_ids
+
+        # 1. Exclude cases exposed to competing products (e.g., other COVID-19 vaccines)
+        if exclude_product_patterns:
+            patterns = (
+                [exclude_product_patterns]
+                if isinstance(exclude_product_patterns, str)
+                else list(exclude_product_patterns)
+            )
+            if match_mode == "regex":
+                rx = "|".join(patterns)
+                excl_mask = prod_out["prod"].astype(str).str.contains(
+                    rx, case=False, regex=True, na=False
+                )
+            else:
+                excl_set = {p.strip().upper() for p in patterns}
+                excl_mask = prod_out["prod"].astype(str).str.upper().isin(excl_set)
+
+            excluded_ids = set(prod_out.loc[excl_mask, "id"])
+            if excluded_ids:
+                pop_out = pop_out[~pop_out.isin(excluded_ids)]
+                prod_out = prod_out[~prod_out["id"].isin(excluded_ids)]
+                reac_out = reac_out[~reac_out["id"].isin(excluded_ids)]
+
+        # 2. Group products / vaccines under unified labels
+        if product_groups:
+            prod_str = prod_out["prod"].astype(str)
+            for group_label, rules in product_groups.items():
+                rule_list = [rules] if isinstance(rules, str) else list(rules)
+                if match_mode == "regex":
+                    rx = "|".join(rule_list)
+                    mask = prod_str.str.contains(rx, case=False, regex=True, na=False)
+                else:
+                    exact_set = {r.strip().upper() for r in rule_list}
+                    mask = prod_str.str.upper().isin(exact_set)
+                prod_out.loc[mask, "prod"] = group_label
+
+        # 3. Group adverse events (e.g., SMQ or HLT aggregation)
+        if ae_groups:
+            reac_str = reac_out["reac"].astype(str)
+            for group_label, rules in ae_groups.items():
+                rule_list = [rules] if isinstance(rules, str) else list(rules)
+                if match_mode == "regex":
+                    rx = "|".join(rule_list)
+                    mask = reac_str.str.contains(rx, case=False, regex=True, na=False)
+                else:
+                    exact_set = {r.strip() for r in rule_list}
+                    mask = reac_str.isin(exact_set)
+                reac_out.loc[mask, "reac"] = group_label
+
+        return pop_out, prod_out, reac_out
+
+    # =========================================================================
+    # GROUPED VAERS & FAERS BUILDERS ("individual" & "contingency")
+    # =========================================================================
+
+    @classmethod
+    def from_vaers_grouped(
+        cls,
+        data_df: pd.DataFrame,
+        vax_df: pd.DataFrame,
+        symptoms_df: pd.DataFrame,
+        mode: str = "individual",
+        vax_col: str = "VAX_NAME",
+        vaers_manu_groups: dict[str, list[str] | str] | None = None,
+        product_groups: dict[str, list[str] | str] | None = None,
+        ae_groups: dict[str, list[str] | str] | None = None,
+        exclude_product_patterns: list[str] | str | None = None,
+        match_mode: str = "regex",
+    ) -> "Container":
+        """
+        Build a VAERS Container ('individual' or 'contingency' mode) with custom
+        vaccine groupings (by VAX_NAME and/or VAX_MANU) and/or adverse event groupings.
+        """
+        pop_ids, prod_df, reac_clean = cls._prepare_vaers_tables(
+            data_df, vax_df, symptoms_df, vax_col=vax_col
+        )
+
+        # Optional manufacturer-based grouping restricted to COVID-19 vaccines
+        if vaers_manu_groups and "VAX_MANU" in vax_df.columns:
+            vax_sub = vax_df[["VAERS_ID", "VAX_TYPE", "VAX_MANU"]].dropna(subset=["VAERS_ID"]).copy()
+            is_covid = vax_sub["VAX_TYPE"].astype(str).str.startswith("COVID19", na=False)
+            for group_label, manu_patterns in vaers_manu_groups.items():
+                pats = [manu_patterns] if isinstance(manu_patterns, str) else list(manu_patterns)
+                rx = "|".join(pats)
+                m_manu = vax_sub["VAX_MANU"].astype(str).str.contains(
+                    rx, case=False, regex=True, na=False
+                )
+                matched_ids = set(vax_sub.loc[is_covid & m_manu, "VAERS_ID"])
+                # Append explicit (id, group_label) pairs for matched VAERS reports
+                extra_rows = pd.DataFrame({"id": list(matched_ids), "prod": group_label})
+                prod_df = pd.concat([prod_df, extra_rows], ignore_index=True)
+
+        pop_ids, prod_df, reac_clean = cls._apply_grouping_and_filters(
+            pop_ids=pop_ids,
+            prod_df=prod_df,
+            reac_df=reac_clean,
+            product_groups=product_groups,
+            ae_groups=ae_groups,
+            exclude_product_patterns=exclude_product_patterns,
+            match_mode=match_mode,
+        )
+        return cls._build_from_clean_pairs(pop_ids, prod_df, reac_clean, mode=mode)
+
+    @classmethod
+    def from_faers_grouped(
+        cls,
+        demo_df: pd.DataFrame,
+        drug_df: pd.DataFrame,
+        reac_df: pd.DataFrame,
+        mode: str = "individual",
+        deleted_ids: set | list | None = None,
+        roles: tuple[str, ...] = ("PS", "SS"),
+        split_combinations: bool = True,
+        product_groups: dict[str, list[str] | str] | None = None,
+        ae_groups: dict[str, list[str] | str] | None = None,
+        exclude_product_patterns: list[str] | str | None = None,
+        match_mode: str = "regex",
+    ) -> "Container":
+        """
+        Build a FAERS Container ('individual' or 'contingency' mode) with custom
+        drug/active-substance groupings and/or adverse event groupings.
+        """
+        pop_ids, prod_df, reac_clean = cls._prepare_faers_tables(
+            demo_df, drug_df, reac_df, deleted_ids, roles, split_combinations
+        )
+        pop_ids, prod_df, reac_clean = cls._apply_grouping_and_filters(
+            pop_ids=pop_ids,
+            prod_df=prod_df,
+            reac_df=reac_clean,
+            product_groups=product_groups,
+            ae_groups=ae_groups,
+            exclude_product_patterns=exclude_product_patterns,
+            match_mode=match_mode,
+        )
+        return cls._build_from_clean_pairs(pop_ids, prod_df, reac_clean, mode=mode)
 
