@@ -427,177 +427,181 @@ class Container:
         return pop_out, prod_out, reac_out
 
     # =========================================================================
-    # GROUPED VAERS & FAERS BUILDERS ("individual" & "contingency")
+    # GROUPED BUILDERS & POST-BUILD SPARSE PROJECTION
     # =========================================================================
 
-def build_grouping_matrix(
-    labels: np.ndarray,
-    item_to_group: dict[str, str] | None = None,
-    group_to_patterns: dict[str, list[str] | str] | None = None,
-    keep_unmapped: bool = True,
-    match_mode: str = "regex",
-) -> tuple[csr_matrix, np.ndarray]:
-    """
-    Build a sparse binary membership matrix G (n_items x n_groups) from:
-      - item_to_group: ad-hoc dictionary {original_label: new_group_label}
-      - group_to_patterns: rule dictionary {new_group_label: pattern_or_list}
-    """
-    if match_mode not in {"regex", "exact"}:
-        raise ValueError("match_mode must be 'regex' or 'exact'")
+    @staticmethod
+    def build_grouping_matrix(
+        labels: np.ndarray,
+        item_to_group: dict[str, str] | None = None,
+        group_to_patterns: dict[str, list[str] | str] | None = None,
+        keep_unmapped: bool = True,
+        match_mode: str = "regex",
+    ) -> tuple[csr_matrix, np.ndarray]:
+        """
+        Build a sparse binary membership matrix G (n_items x n_groups) from:
+          - item_to_group: ad-hoc dictionary {original_label: new_group_label}
+          - group_to_patterns: rule dictionary {new_group_label: pattern_or_list}
+        """
+        if match_mode not in {"regex", "exact"}:
+            raise ValueError("match_mode must be 'regex' or 'exact'")
 
-    label_series = pd.Series([str(lbl) for lbl in labels])
-    assigned = pd.Series(index=label_series.index, dtype="object")
+        label_series = pd.Series([str(lbl) for lbl in labels])
+        assigned = pd.Series(index=label_series.index, dtype="object")
 
-    # 1. Exact lookup from user dictionary {original_label: new_group_label}
-    if item_to_group:
-        norm_map = {str(k).strip(): str(v).strip() for k, v in item_to_group.items()}
-        assigned = label_series.map(norm_map)
+        # 1. Exact lookup from user dictionary {original_label: new_group_label}
+        if item_to_group:
+            norm_map = {str(k).strip(): str(v).strip() for k, v in item_to_group.items()}
+            assigned = label_series.map(norm_map)
 
-    # 2. Pattern/list lookup from user dictionary {new_group_label: [patterns]}
-    if group_to_patterns:
-        for group_label, rules in group_to_patterns.items():
-            rule_list = [rules] if isinstance(rules, str) else list(rules)
-            if match_mode == "regex":
-                rx = "|".join(rule_list)
-                mask = label_series.str.contains(rx, case=False, regex=True, na=False)
-            else:
-                exact_set = {r.strip().upper() for r in rule_list}
-                mask = label_series.str.strip().str.upper().isin(exact_set)
-            assigned.loc[mask & assigned.isna()] = str(group_label).strip()
+        # 2. Pattern/list lookup from user dictionary {new_group_label: [patterns]}
+        if group_to_patterns:
+            for group_label, rules in group_to_patterns.items():
+                rule_list = [rules] if isinstance(rules, str) else list(rules)
+                if match_mode == "regex":
+                    rx = "|".join(rule_list)
+                    mask = label_series.str.contains(rx, case=False, regex=True, na=False)
+                else:
+                    exact_set = {r.strip().upper() for r in rule_list}
+                    mask = label_series.str.strip().str.upper().isin(exact_set)
+                assigned.loc[mask & assigned.isna()] = str(group_label).strip()
 
-    # 3. Keep unmapped labels as-is or drop them
-    if keep_unmapped:
-        assigned = assigned.fillna(label_series)
-        valid_mask = pd.Series(True, index=label_series.index)
-    else:
-        valid_mask = assigned.notna()
+        # 3. Keep unmapped labels as-is or drop them
+        if keep_unmapped:
+            assigned = assigned.fillna(label_series)
+            valid_mask = pd.Series(True, index=label_series.index)
+        else:
+            valid_mask = assigned.notna()
 
-    valid_rows = np.flatnonzero(valid_mask.to_numpy())
-    if len(valid_rows) == 0:
-        return csr_matrix((len(labels), 0), dtype=np.float32), np.array([])
+        valid_rows = np.flatnonzero(valid_mask.to_numpy())
+        if len(valid_rows) == 0:
+            return csr_matrix((len(labels), 0), dtype=np.float32), np.array([])
 
-    group_codes, new_labels = pd.factorize(assigned.iloc[valid_rows], sort=True)
-    G = csr_matrix(
-        (np.ones(len(valid_rows), dtype=np.float32), (valid_rows, group_codes)),
-        shape=(len(labels), len(new_labels)),
-    )
-    return G, new_labels.to_numpy()
+        group_codes, new_labels = pd.factorize(assigned.iloc[valid_rows], sort=True)
+        G = csr_matrix(
+            (np.ones(len(valid_rows), dtype=np.float32), (valid_rows, group_codes)),
+            shape=(len(labels), len(new_labels)),
+        )
+        return G, new_labels.to_numpy()
 
+    def group_container(
+        self,
+        product_map: dict[str, str] | None = None,
+        product_groups: dict[str, list[str] | str] | None = None,
+        ae_map: dict[str, str] | None = None,
+        ae_groups: dict[str, list[str] | str] | None = None,
+        keep_unmapped_products: bool = True,
+        keep_unmapped_aes: bool = True,
+        match_mode: str = "regex",
+    ) -> "Container":
+        """
+        Project an existing Container onto ad-hoc user dictionaries for products
+        and/or adverse events. Automatically renames product_names, ae_names,
+        product_index, and ae_index with the new group labels.
+        """
+        G_prod, new_prod_names = self.build_grouping_matrix(
+            labels=self.product_names,
+            item_to_group=product_map,
+            group_to_patterns=product_groups,
+            keep_unmapped=keep_unmapped_products,
+            match_mode=match_mode,
+        )
+        G_ae, new_ae_names = self.build_grouping_matrix(
+            labels=self.ae_names,
+            item_to_group=ae_map,
+            group_to_patterns=ae_groups,
+            keep_unmapped=keep_unmapped_aes,
+            match_mode=match_mode,
+        )
 
-def group_container(
-    self,
-    product_map: dict[str, str] | None = None,
-    product_groups: dict[str, list[str] | str] | None = None,
-    ae_map: dict[str, str] | None = None,
-    ae_groups: dict[str, list[str] | str] | None = None,
-    keep_unmapped_products: bool = True,
-    keep_unmapped_aes: bool = True,
-    match_mode: str = "regex",
-) -> "Container":
-    """
-    Project an existing Container onto ad-hoc user dictionaries for products
-     and/or adverse events. Automatically renames product_names, ae_names,
-    product_index, and ae_index with the new group labels.
-     """
-    G_prod, new_prod_names = build_grouping_matrix(
-        labels=self.product_names,
-        item_to_group=product_map,
-        group_to_patterns=product_groups,
-        keep_unmapped=keep_unmapped_products,
-        match_mode=match_mode,
-    )
-    G_ae, new_ae_names = build_grouping_matrix(
-        labels=self.ae_names,
-        item_to_group=ae_map,
-        group_to_patterns=ae_groups,
-        keep_unmapped=keep_unmapped_aes,
-        match_mode=match_mode,
-    )
+        out = Container(params=False)
+        out.product_names = new_prod_names
+        out.ae_names = new_ae_names
+        out.product_index = new_prod_names
+        out.ae_index = new_ae_names
 
-    out = Container(params=False)
-    out.product_names = new_prod_names
-    out.ae_names = new_ae_names
-    out.product_index = new_prod_names
-    out.ae_index = new_ae_names
+        if getattr(self, "type", None) == "individual" and hasattr(self, "product_features"):
+            sf_grouped = ((self.get_sparse_features() @ G_prod) > 0).astype(np.float32)
+            so_grouped = ((self.get_sparse_outcomes() @ G_ae) > 0).astype(np.float32)
 
-    if getattr(self, "type", None) == "individual" and hasattr(self, "product_features"):
-        sf_grouped = ((self.get_sparse_features() @ G_prod) > 0).astype(np.float32)
-        so_grouped = ((self.get_sparse_outcomes() @ G_ae) > 0).astype(np.float32)
+            cont = (sf_grouped.astype(np.float64).T @ so_grouped.astype(np.float64)).tocoo()
+            cont.eliminate_zeros()
 
-        cont = (sf_grouped.astype(np.float64).T @ so_grouped.astype(np.float64)).tocoo()
-        cont.eliminate_zeros()
+            out.type = "individual"
+            out.product_features = sf_grouped
+            out.event_outcomes = so_grouped
+            out.contingency = cont
+            out.N = int(self.N)
+        else:
+            cont_csr = self.contingency.tocsr() if issparse(self.contingency) else csr_matrix(self.contingency)
+            cont = (G_prod.T @ cont_csr @ G_ae).tocoo()
+            cont.eliminate_zeros()
 
-        out.type = "individual"
-        out.product_features = sf_grouped
-        out.event_outcomes = so_grouped
-        out.contingency = cont
-        out.N = int(self.N)
-    else:
-        cont_csr = self.contingency.tocsr() if issparse(self.contingency) else csr_matrix(self.contingency)
-        cont = (G_prod.T @ cont_csr @ G_ae).tocoo()
-        cont.eliminate_zeros()
+            out.type = "contingency"
+            out.contingency = cont
+            out.N = float(cont.data.sum())
 
-        out.type = "contingency"
-        out.contingency = cont
-        out.N = float(cont.data.sum())
-
-    return out
+        return out
 
     @classmethod
-def from_grouped_pairs(
-    cls,
-    pop_ids: pd.Index,
-    prod_df: pd.DataFrame,   # columns: ["id", "prod"]
-    reac_df: pd.DataFrame,   # columns: ["id", "reac"]
-    mode: str = "individual",
-    product_map: dict[str, str] | None = None,
-    product_groups: dict[str, list[str] | str] | None = None,
-    ae_map: dict[str, str] | None = None,
-    ae_groups: dict[str, list[str] | str] | None = None,
-    exclude_product_patterns: list[str] | str | None = None,
-    match_mode: str = "regex",
-) -> "Container":
-    """
-    Generic grouped builder for any source (VAERS, FAERS, EudraVigilance)
-    accepting ad-hoc user dictionaries {item: group} and/or {group: patterns}.
-    """
-    pop_out = pop_ids
-    prod_out = prod_df.copy()
-    reac_out = reac_df.copy()
+    def from_grouped_pairs(
+        cls,
+        pop_ids: pd.Index,
+        prod_df: pd.DataFrame,   # columns: ["id", "prod"]
+        reac_df: pd.DataFrame,   # columns: ["id", "reac"]
+        mode: str = "individual",
+        product_map: dict[str, str] | None = None,
+        product_groups: dict[str, list[str] | str] | None = None,
+        ae_map: dict[str, str] | None = None,
+        ae_groups: dict[str, list[str] | str] | None = None,
+        exclude_product_patterns: list[str] | str | None = None,
+        match_mode: str = "regex",
+    ) -> "Container":
+        """
+        Generic grouped builder for any source (VAERS, FAERS, EudraVigilance)
+        accepting ad-hoc user dictionaries {item: group} and/or {group: patterns}.
+        """
+        pop_out = pop_ids
+        prod_out = prod_df.copy()
+        reac_out = reac_df.copy()
 
-    # 1. Optional case-level exclusion of competing products
-    if exclude_product_patterns:
-        patterns = [exclude_product_patterns] if isinstance(exclude_product_patterns, str) else list(exclude_product_patterns)
-        rx = "|".join(patterns)
-        excl_mask = prod_out["prod"].astype(str).str.contains(rx, case=False, regex=True, na=False)
-        excluded_ids = set(prod_out.loc[excl_mask, "id"])
-        if excluded_ids:
-            pop_out = pop_out[~pop_out.isin(excluded_ids)]
-            prod_out = prod_out[~prod_out["id"].isin(excluded_ids)]
-            reac_out = reac_out[~reac_out["id"].isin(excluded_ids)]
+        # 1. Optional case-level exclusion of competing products
+        if exclude_product_patterns:
+            patterns = (
+                [exclude_product_patterns]
+                if isinstance(exclude_product_patterns, str)
+                else list(exclude_product_patterns)
+            )
+            rx = "|".join(patterns)
+            excl_mask = prod_out["prod"].astype(str).str.contains(rx, case=False, regex=True, na=False)
+            excluded_ids = set(prod_out.loc[excl_mask, "id"])
+            if excluded_ids:
+                pop_out = pop_out[~pop_out.isin(excluded_ids)]
+                prod_out = prod_out[~prod_out["id"].isin(excluded_ids)]
+                reac_out = reac_out[~reac_out["id"].isin(excluded_ids)]
 
-    # 2. Apply ad-hoc product mappings
-    if product_map:
-        norm_pmap = {str(k).strip().upper(): str(v).strip() for k, v in product_map.items()}
-        mapped_p = prod_out["prod"].astype(str).str.strip().str.upper().map(norm_pmap)
-        prod_out.loc[mapped_p.notna(), "prod"] = mapped_p.dropna()
+        # 2. Apply ad-hoc product mappings
+        if product_map:
+            norm_pmap = {str(k).strip().upper(): str(v).strip() for k, v in product_map.items()}
+            mapped_p = prod_out["prod"].astype(str).str.strip().str.upper().map(norm_pmap)
+            prod_out.loc[mapped_p.notna(), "prod"] = mapped_p.dropna()
 
-    if product_groups:
-        pop_out, prod_out, reac_out = cls._apply_grouping_and_filters(
-            pop_out, prod_out, reac_out, product_groups=product_groups, match_mode=match_mode
-        )
+        if product_groups:
+            pop_out, prod_out, reac_out = cls._apply_grouping_and_filters(
+                pop_out, prod_out, reac_out, product_groups=product_groups, match_mode=match_mode
+            )
 
-    # 3. Apply ad-hoc adverse event mappings
-    if ae_map:
-        norm_amap = {str(k).strip(): str(v).strip() for k, v in ae_map.items()}
-        mapped_a = reac_out["reac"].astype(str).str.strip().map(norm_amap)
-        reac_out.loc[mapped_a.notna(), "reac"] = mapped_a.dropna()
+        # 3. Apply ad-hoc adverse event mappings
+        if ae_map:
+            norm_amap = {str(k).strip(): str(v).strip() for k, v in ae_map.items()}
+            mapped_a = reac_out["reac"].astype(str).str.strip().map(norm_amap)
+            reac_out.loc[mapped_a.notna(), "reac"] = mapped_a.dropna()
 
-    if ae_groups:
-        pop_out, prod_out, reac_out = cls._apply_grouping_and_filters(
-            pop_out, prod_out, reac_out, ae_groups=ae_groups, match_mode=match_mode
-        )
+        if ae_groups:
+            pop_out, prod_out, reac_out = cls._apply_grouping_and_filters(
+                pop_out, prod_out, reac_out, ae_groups=ae_groups, match_mode=match_mode
+            )
 
-    return cls._build_from_clean_pairs(pop_out, prod_out, reac_out, mode=mode)
+        return cls._build_from_clean_pairs(pop_out, prod_out, reac_out, mode=mode)
 
 
