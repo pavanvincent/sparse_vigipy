@@ -429,7 +429,6 @@ class Container:
     # =========================================================================
     # GROUPED BUILDERS & POST-BUILD SPARSE PROJECTION
     # =========================================================================
-
     @staticmethod
     def build_grouping_matrix(
         labels: np.ndarray,
@@ -604,4 +603,5 @@ class Container:
 
         return cls._build_from_clean_pairs(pop_out, prod_out, reac_out, mode=mode)
 
+   
 
