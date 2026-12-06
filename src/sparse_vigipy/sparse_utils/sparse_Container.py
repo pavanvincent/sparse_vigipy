@@ -523,7 +523,6 @@ class Container:
         out.ae_index = new_ae_names
     
         if getattr(self, "type", None) == "individual" and hasattr(self, "product_features"):
-            # Pour les fonctionnalités individuelles, le fait de faire > 0 garantit déjà l'unicité (binaire)
             sf_grouped = ((self.get_sparse_features() @ G_prod) > 0).astype(np.float32)
             so_grouped = ((self.get_sparse_outcomes() @ G_ae) > 0).astype(np.float32)
     
@@ -536,19 +535,9 @@ class Container:
             out.contingency = cont
             out.N = int(self.N)
         else:
-            # Pour le mode contingence standard
             cont_csr = self.contingency.tocsr() if issparse(self.contingency) else csr_matrix(self.contingency)
             cont = (G_prod.T @ cont_csr @ G_ae).tocoo()
             cont.eliminate_zeros()
-    
-            # =========================================================================
-            # CORRECTION POUR LES CAS UNIQUES
-            # Si la matrice d'origine représentait des cas uniques (valeurs binaires 0 ou 1),
-            # le regroupement par somme peut générer des valeurs supérieures à 1.
-            # Nous écrêtons les données non nulles à un maximum de 1 pour conserver la propriété binaire.
-            # =========================================================================
-            cont.data = np.minimum(cont.data, 1.0)
-            # =========================================================================
     
             out.type = "contingency"
             out.contingency = cont
