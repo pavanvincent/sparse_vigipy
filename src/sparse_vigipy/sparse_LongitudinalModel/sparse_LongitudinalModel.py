@@ -60,11 +60,14 @@ class LongitudinalModel:
 
     def _build_date_bins(self):
         """Compute resampled period end-timestamps aligned with `self.dates`."""
-        date_series = pd.Series(self.dates, index=np.arange(len(self.dates)))
-        resampled = date_series.resample(self.time_unit, on=date_series)
+        df_dates = pd.DataFrame({
+            "date": self.dates,
+            "row_idx": np.arange(len(self.dates), dtype=np.int64),
+        })
+        resampled = df_dates.resample(self.time_unit, on="date")
         self.timestamps = list(resampled.groups.keys())
         self.group_indices = resampled.indices
-
+        
     def _build_sub_container(self, row_selector, mode: str = "individual") -> Container:
         """
         Slice `self.sf` and `self.so` (via an integer cumulative end index or an
