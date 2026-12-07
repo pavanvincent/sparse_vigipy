@@ -289,12 +289,24 @@ class Container:
         vax_df: pd.DataFrame,
         symptoms_df: pd.DataFrame,
         vax_col: str = "VAX_NAME",
+        date_col: str = "RECVDATE",
     ) -> "Container":
         """Build a VAERS Container in UNIQUE CASE mode (1 VAERS_ID = 1 case)."""
         pop_ids, prod_df, reac_clean = cls._prepare_vaers_tables(
             data_df, vax_df, symptoms_df, vax_col=vax_col
         )
-        return cls._build_from_clean_pairs(pop_ids, prod_df, reac_clean, mode="individual")
+        container = cls._build_from_clean_pairs(pop_ids, prod_df, reac_clean, mode="individual")
+
+        # Attach report dates aligned on pop_ids if date_col is present in data_df
+        if date_col in data_df.columns:
+            dates_vaers = (
+                data_df.drop_duplicates("VAERS_ID")
+                .set_index("VAERS_ID")
+                .reindex(pop_ids)[date_col]
+            )
+            container.case_dates = pd.to_datetime(dates_vaers, errors="coerce").to_numpy()
+
+        return container
 
     @classmethod
     def from_vaers_cooccurrence(
