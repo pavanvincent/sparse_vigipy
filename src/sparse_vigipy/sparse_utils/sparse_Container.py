@@ -49,12 +49,8 @@ class Container:
 
 
         pop_set = set(pop_ids)
-        prod_df = prod_df[prod_df["id"].isin(pop_set)]
-        reac_df = reac_df[reac_df["id"].isin(pop_set)]
-
-        if mode == "individual":
-            prod_df = prod_df.drop_duplicates(["id", "prod"])
-            reac_df = reac_df.drop_duplicates(["id", "reac"])
+        prod_df = prod_df[prod_df["id"].isin(pop_set)].drop_duplicates(["id", "prod"])
+        reac_df = reac_df[reac_df["id"].isin(pop_set)].drop_duplicates(["id", "reac"])
 
         if prod_df.empty or reac_df.empty:
             raise ValueError("No valid data remaining after filtering on population IDs.")
