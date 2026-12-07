@@ -582,7 +582,10 @@ class Container:
             out.type = "contingency"
             out.contingency = cont
             out.N = float(cont.data.sum())
-    
+
+        if hasattr(self, "case_dates"):
+            out.case_dates = self.case_dates
+
         return out
 
     @classmethod
