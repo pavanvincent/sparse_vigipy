@@ -223,12 +223,27 @@ class Container:
         deleted_ids: set | list | None = None,
         roles: tuple[str, ...] = ("PS", "SS"),
         split_combinations: bool = True,
+        date_col: str = "fda_dt",
     ) -> "Container":
         """Build a FAERS Container in UNIQUE CASE mode (1 patient = 1 case)."""
         pop_ids, prod_df, reac_clean = cls._prepare_faers_tables(
             demo_df, drug_df, reac_df, deleted_ids, roles, split_combinations
         )
-        return cls._build_from_clean_pairs(pop_ids, prod_df, reac_clean, mode="individual")
+        container = cls._build_from_clean_pairs(pop_ids, prod_df, reac_clean, mode="individual")
+
+        # Attach FAERS dates (YYYYMMDD format) aligned on pop_ids (primaryid)
+        if date_col in demo_df.columns:
+            dates_faers = (
+                demo_df.sort_values("primaryid")
+                .drop_duplicates(subset=["primaryid"], keep="last")
+                .set_index("primaryid")
+                .reindex(pop_ids)[date_col]
+            )
+            # FAERS dates are stored as integers/strings YYYYMMDD -> format='%Y%m%d' avoids parsing errors
+            clean_str = dates_faers.astype("string").str.strip().str.slice(0, 8)
+            container.case_dates = pd.to_datetime(clean_str, format="%Y%m%d", errors="coerce").to_numpy()
+
+        return container
 
     @classmethod
     def from_faers_cooccurrence(
