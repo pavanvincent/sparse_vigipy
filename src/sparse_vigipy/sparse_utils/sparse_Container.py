@@ -337,6 +337,45 @@ class Container:
             self.signals.to_excel(writer, sheet_name="Signals", index=index)
             self.all_signals.to_excel(writer, sheet_name="all_data", index=index)
 
+    def attach_data_table(self, margin_threshold: int = 1) -> "Container":
+        """
+        Populate `self.data` with the exact 5-column DataFrame structure produced
+        by `sparse_data_prep.convert()`, using report-level margins in 'individual'
+        mode or matrix-sum margins in 'contingency' mode.
+        """
+        cont_csr = (
+            self.contingency.tocsr()
+            if issparse(self.contingency)
+            else csr_matrix(self.contingency)
+        )
+
+        # Compute marginal totals according to the Container mode
+        if getattr(self, "type", None) == "individual" and hasattr(self, "product_features"):
+            row_sums = np.asarray(self.get_sparse_features().sum(axis=0)).ravel()
+            col_sums = np.asarray(self.get_sparse_outcomes().sum(axis=0)).ravel()
+        else:
+            row_sums = np.asarray(cont_csr.sum(axis=1)).ravel()
+            col_sums = np.asarray(cont_csr.sum(axis=0)).ravel()
+
+        coo = cont_csr.tocoo()
+        mask = coo.data >= margin_threshold
+
+        valid_rows = coo.row[mask]
+        valid_cols = coo.col[mask]
+        n11 = coo.data[mask]
+
+        prod_names = np.asarray(self.product_names)
+        ae_names = np.asarray(self.ae_names)
+
+        self.data = pd.DataFrame({
+            "product_name": prod_names[valid_rows],
+            "ae_name": ae_names[valid_cols],
+            "events": n11,
+            "product_aes": row_sums[valid_rows],
+            "count_across_brands": col_sums[valid_cols],
+        })
+        return self
+
     @staticmethod
     def _apply_grouping_and_filters(
         pop_ids: pd.Index,
