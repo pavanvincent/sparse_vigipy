@@ -676,5 +676,109 @@ class Container:
 
         return cls._build_from_clean_pairs(pop_out, prod_out, reac_out, mode=mode)
 
-   
+
+    @classmethod
+    def from_vaers_grouped(
+        cls,
+        data_df: pd.DataFrame,
+        vax_df: pd.DataFrame,
+        symptoms_df: pd.DataFrame,
+        vax_col: str = "VAX_NAME",
+        mode: str = "individual",
+        product_map: dict[str, str] | None = None,
+        product_groups: dict[str, list[str] | str] | None = None,
+        ae_map: dict[str, str] | None = None,
+        ae_groups: dict[str, list[str] | str] | None = None,
+        exclude_product_patterns: list[str] | str | None = None,
+        match_mode: str = "regex",
+        date_col: str = "RECVDATE",
+    ) -> "Container":
+        """Build a grouped VAERS Container directly from raw VAERS tables."""
+        pop_ids, prod_df, reac_clean = cls._prepare_vaers_tables(
+            data_df, vax_df, symptoms_df, vax_col=vax_col
+        )
+        container = cls.from_grouped_pairs(
+            pop_ids=pop_ids,
+            prod_df=prod_df,
+            reac_df=reac_clean,
+            mode=mode,
+            product_map=product_map,
+            product_groups=product_groups,
+            ae_map=ae_map,
+            ae_groups=ae_groups,
+            exclude_product_patterns=exclude_product_patterns,
+            match_mode=match_mode,
+        )
+        if mode == "individual" and date_col in data_df.columns:
+            # Re-align dates on the potentially filtered population (after exclusions)
+            pop_filtered = (
+                pop_ids[~pop_ids.isin(set(prod_df.loc[
+                    prod_df["prod"].astype(str).str.contains(
+                        "|".join([exclude_product_patterns] if isinstance(exclude_product_patterns, str) else exclude_product_patterns),
+                        case=False, regex=True, na=False
+                    ), "id"
+                ]))]
+                if exclude_product_patterns else pop_ids
+            )
+            dates_vaers = (
+                data_df.drop_duplicates("VAERS_ID")
+                .set_index("VAERS_ID")
+                .reindex(pop_filtered)[date_col]
+            )
+            container.case_dates = pd.to_datetime(dates_vaers, errors="coerce").to_numpy()
+        return container
+
+    @classmethod
+    def from_faers_grouped(
+        cls,
+        demo_df: pd.DataFrame,
+        drug_df: pd.DataFrame,
+        reac_df: pd.DataFrame,
+        deleted_ids: set | list | None = None,
+        roles: tuple[str, ...] = ("PS", "SS"),
+        split_combinations: bool = True,
+        mode: str = "individual",
+        product_map: dict[str, str] | None = None,
+        product_groups: dict[str, list[str] | str] | None = None,
+        ae_map: dict[str, str] | None = None,
+        ae_groups: dict[str, list[str] | str] | None = None,
+        exclude_product_patterns: list[str] | str | None = None,
+        match_mode: str = "regex",
+        date_col: str = "fda_dt",
+    ) -> "Container":
+        """Build a grouped FAERS Container directly from raw FAERS tables."""
+        pop_ids, prod_df, reac_clean = cls._prepare_faers_tables(
+            demo_df, drug_df, reac_df, deleted_ids, roles, split_combinations
+        )
+        container = cls.from_grouped_pairs(
+            pop_ids=pop_ids,
+            prod_df=prod_df,
+            reac_df=reac_clean,
+            mode=mode,
+            product_map=product_map,
+            product_groups=product_groups,
+            ae_map=ae_map,
+            ae_groups=ae_groups,
+            exclude_product_patterns=exclude_product_patterns,
+            match_mode=match_mode,
+        )
+        if mode == "individual" and date_col in demo_df.columns:
+            pop_filtered = (
+                pop_ids[~pop_ids.isin(set(prod_df.loc[
+                    prod_df["prod"].astype(str).str.contains(
+                        "|".join([exclude_product_patterns] if isinstance(exclude_product_patterns, str) else exclude_product_patterns),
+                        case=False, regex=True, na=False
+                    ), "id"
+                ]))]
+                if exclude_product_patterns else pop_ids
+            )
+            dates_faers = (
+                demo_df.sort_values("primaryid")
+                .drop_duplicates(subset=["primaryid"], keep="last")
+                .set_index("primaryid")
+                .reindex(pop_filtered)[date_col]
+            )
+            clean_str = dates_faers.astype("string").str.strip().str.slice(0, 8)
+            container.case_dates = pd.to_datetime(clean_str, format="%Y%m%d", errors="coerce").to_numpy()
+        return container
 
